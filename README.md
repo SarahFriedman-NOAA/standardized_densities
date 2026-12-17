@@ -33,9 +33,7 @@ standardized_densities/
 │   ├── functions.R     # Helper functions for candidate model fitting and year-blocked CV
 │   ├── figures.R       # Generates publication-ready temporal and regional density plots
 │   └── tables.R        # Generates formatted summary and model comparison tables
-├── data/
-│   ├── 31-12-2004 to 01-01-2025_Observer Density Data.xlsx
-│   └── combined_flatfish_observer_density_data.xlsx
+├── data/               # Contains observer data (not included)
 ├── outputs/            # Generated figures and tables
 ├── worksheet/          # Implementation worksheet for applying the standardized density framework
 └── README.md
