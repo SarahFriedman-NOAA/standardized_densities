@@ -1,0 +1,356 @@
+Sub CalculateSubAndNonSubWeights()
+
+    Dim ws As Worksheet: Set ws = ActiveSheet
+    Dim wsRef As Worksheet: Set wsRef = Sheets("species ref")
+    Dim wsDen As Worksheet: Set wsDen = Sheets("standard densities")
+    Dim lastRow As Long: lastRow = 1000
+    
+    Dim sel(1 To 4) As String, rawRatio(1 To 4) As Double
+    Dim weightSum(1 To 4) As Double, subWeight(1 To 4) As Double
+    Dim nonsubAlloc(1 To 4) As Double
+    Dim i As Long, r As Long, j As Long
+    Dim totalWeight As Double, nonEmptyCount As Long
+    
+    Dim R9 As Variant, totalCatch As Double, AFsum As Double
+    Dim XX As Double, NonSubPool As Double, measuredSum As Double
+    Dim mappedTaxon As String, isDominant As Boolean
+    Dim theDominant As String, dominantDensity As Double, skipAF As Boolean
+    
+    With ws
+        .Unprotect ' Sheet has no password, simply unprotect
+        
+        '---------------------------------------------------------
+        ' 0) INITIAL RESET & PRE-CHECKS
+        '---------------------------------------------------------
+        ' Clear only output weights (AP:AQ). AO (Ratios) are preserved
+        ' so the macro can check for user-entered values.
+        .Range("AP10:AQ13").ClearContents
+        .Range("AO21").ClearContents      ' Clear old Total Catch
+        
+        '---------------------------------------------------------
+        ' 1) DATA INTEGRITY VALIDATIONS (Taxon/Weight/Sample Type)
+        '---------------------------------------------------------
+        For r = 13 To lastRow
+        
+            ' Q/R/T consistency (Main Block)
+            If (Trim(.Range("Q" & r).Value) <> "" Or NzDouble(.Range("R" & r).Value) > 0) Then
+                If Trim(.Range("T" & r).Value) = "" Then
+                    MsgBox "Error: Missing sample type in column T at row " & r, vbCritical: Exit Sub
+                End If
+            End If
+            
+            If (Trim(.Range("Q" & r).Value) = "" And NzDouble(.Range("R" & r).Value) > 0) Or _
+               (Trim(.Range("Q" & r).Value) <> "" And NzDouble(.Range("R" & r).Value) = 0) Then
+                MsgBox "Error: Missing taxon or weight in Q/R at row " & r, vbCritical: Exit Sub
+            End If
+            
+            ' X/Y/AA consistency (Secondary Block)
+            If (Trim(.Range("X" & r).Value) <> "" Or NzDouble(.Range("Y" & r).Value) > 0) Then
+                If Trim(.Range("AA" & r).Value) = "" Then
+                    MsgBox "Error: Missing sample type in column AA at row " & r, vbCritical: Exit Sub
+                End If
+            End If
+            
+            If (Trim(.Range("X" & r).Value) = "" And NzDouble(.Range("Y" & r).Value) > 0) Or _
+               (Trim(.Range("X" & r).Value) <> "" And NzDouble(.Range("Y" & r).Value) = 0) Then
+                MsgBox "Error: Missing taxon or weight in X/Y at row " & r, vbCritical: Exit Sub
+            End If
+            
+        Next r
+
+        ' Volume Check (L9)
+        If NzDouble(.Range("L9").Value) <= 0 Then
+            MsgBox "Error: Total Volume (L9) is missing or zero. Cannot calculate catch.", vbCritical: Exit Sub
+        End If
+
+        '---------------------------------------------------------
+        ' 2) READ, VALIDATE, AND INITIALIZE DOMINANT SPECIES
+        '---------------------------------------------------------
+        nonEmptyCount = 0
+        
+        For i = 1 To 4
+            weightSum(i) = 0: subWeight(i) = 0: rawRatio(i) = 0: nonsubAlloc(i) = 0
+            
+            Dim rawName As String: rawName = Trim(.Range("AN" & (9 + i)).Value)
+            
+            If rawName <> "" Then
+                ' Standardize name and check against reference sheet
+                sel(i) = MapToStandardSpecies(rawName, wsRef)
+                
+                If sel(i) = "" Then
+                    MsgBox "Error: Dominant species '" & rawName & "' in AN" & (9 + i) & _
+                           " not found in species ref sheet.", vbCritical: Exit Sub
+                End If
+                
+                nonEmptyCount = nonEmptyCount + 1
+            Else
+                sel(i) = ""
+            End If
+        Next i
+
+        If nonEmptyCount = 0 Then
+            MsgBox "Error: No dominant species listed in AN10:AN13.", vbCritical: Exit Sub
+        End If
+
+        ' Determine if AF weights should be added back
+        skipAF = False
+        If NzDouble(Sheets("codend volume calculation").Range("Y23").Value) > 0 Then skipAF = True
+
+        '---------------------------------------------------------
+        ' 3) COMPUTE SPECIES RATIOS
+        '---------------------------------------------------------
+        Dim userEnteredRatio As Boolean: userEnteredRatio = False
+        Dim ratioSum As Double: ratioSum = 0
+        Dim ratioDetails As String: ratioDetails = ""
+        R9 = .Range("R9").Value
+        
+        ' Check for manually entered ratios in AO10:AO13
+        For i = 1 To 4
+            If sel(i) <> "" Then
+                If NzDouble(.Range("AO" & (9 + i)).Value) > 0 Then
+                    rawRatio(i) = NzDouble(.Range("AO" & (9 + i)).Value)
+                    ratioSum = ratioSum + rawRatio(i)
+                    userEnteredRatio = True
+                    ratioDetails = ratioDetails & sel(i) & ": " & (rawRatio(i) * 100) & "%" & vbCrLf
+                End If
+            End If
+        Next i
+        
+        If userEnteredRatio Then
+            ' Alert user that manual ratios are overriding the calculation
+            Dim answer As VbMsgBoxResult
+            answer = MsgBox("Manual ratios detected for dominant species:" & vbCrLf & vbCrLf & _
+                            ratioDetails & vbCrLf & "The spreadsheet will use these instead of estimating from sample. " & _
+                            "Do you want to proceed?", vbQuestion + vbYesNo, "Manual Ratio Alert")
+            
+            If answer = vbNo Then Exit Sub
+
+            If Abs(ratioSum - 1) > 0.001 Then
+                MsgBox "Error: Manual ratios must sum to 1.0 (100%). Current sum: " & ratioSum, vbCritical: Exit Sub
+            End If
+            
+        ElseIf NzDouble(R9) = 0 And Not userEnteredRatio Then
+            ' AUTOMATION: If only 1 dominant species and no ratio/density, force to 100%
+            If nonEmptyCount = 1 Then
+                For i = 1 To 4
+                    If sel(i) <> "" Then
+                        rawRatio(i) = 1: .Range("AO" & (9 + i)).Value = 1
+                    End If
+                Next i
+            Else
+                MsgBox "Error: R9 blank and multiple dominant species listed with no manual ratios.", vbCritical: Exit Sub
+            End If
+            
+        Else
+            ' Standard Case: Calculate ratios based on weights in the table
+            ' Clear AO first to remove any "ghost" manual entries
+            .Range("AO10:AO13").ClearContents
+            
+            If nonEmptyCount = 1 Then
+                For i = 1 To 4
+                    If sel(i) <> "" Then
+                        rawRatio(i) = 1: .Range("AO" & (9 + i)).Value = 1
+                    End If
+                Next i
+            Else
+                ' Sum weights for each dominant species from main table
+                For r = 13 To lastRow
+                    mappedTaxon = MapToStandardSpecies(Trim(.Range("Q" & r).Value), wsRef)
+                    If Len(mappedTaxon) > 0 Then
+                        For i = 1 To 4
+                            If sel(i) <> "" And StrComp(mappedTaxon, sel(i), vbTextCompare) = 0 Then
+                                weightSum(i) = weightSum(i) + NzDouble(.Range("R" & r).Value)
+                            End If
+                        Next i
+                    End If
+                Next r
+                
+                totalWeight = 0
+                For i = 1 To 4: totalWeight = totalWeight + weightSum(i): Next i
+                
+                If totalWeight > 0 Then
+                    For i = 1 To 4
+                        If sel(i) <> "" Then
+                            rawRatio(i) = weightSum(i) / totalWeight
+                            .Range("AO" & (9 + i)).Value = Round(rawRatio(i), 2)
+                        End If
+                    Next i
+                Else
+                    MsgBox "Error: No measured weights found for dominant species to calculate ratio.", vbCritical: Exit Sub
+                End If
+            End If
+        End If
+
+        '---------------------------------------------------------
+        ' 4) COMPUTE SUB WEIGHTS (AP10:AP13)
+        '---------------------------------------------------------
+        For r = 13 To lastRow
+        
+            ' Check Q/R block
+            mappedTaxon = MapToStandardSpecies(Trim(.Range("Q" & r).Value), wsRef)
+            If Len(mappedTaxon) > 0 Then
+                For i = 1 To 4
+                    If sel(i) <> "" And StrComp(mappedTaxon, sel(i), vbTextCompare) = 0 And _
+                       UCase(Trim(.Range("T" & r).Value)) = "SUB" Then
+                        subWeight(i) = subWeight(i) + NzDouble(.Range("R" & r).Value)
+                    End If
+                Next i
+            End If
+            
+            ' Check X/Y block
+            mappedTaxon = MapToStandardSpecies(Trim(.Range("X" & r).Value), wsRef)
+            If Len(mappedTaxon) > 0 Then
+                For i = 1 To 4
+                    If sel(i) <> "" And StrComp(mappedTaxon, sel(i), vbTextCompare) = 0 And _
+                       UCase(Trim(.Range("AA" & r).Value)) = "SUB" Then
+                        subWeight(i) = subWeight(i) + NzDouble(.Range("Y" & r).Value)
+                    End If
+                Next i
+            End If
+            
+        Next r
+
+        ' Write results and validate that sample weights were found
+        For i = 1 To 4
+            .Range("AP" & (9 + i)).Value = Round(subWeight(i), 2)
+            
+            If sel(i) <> "" And subWeight(i) <= 0 Then
+                MsgBox "Error: Dominant species '" & sel(i) & "' has no measured SUB weights.", vbCritical: Exit Sub
+            End If
+        Next i
+
+        '---------------------------------------------------------
+        ' 5) VALIDATION: AE COLUMN VS DOMINANT SPECIES
+        '---------------------------------------------------------
+        For r = 10 To 100
+            mappedTaxon = MapToStandardSpecies(Trim(.Range("AE" & r).Value), wsRef)
+            
+            If mappedTaxon <> "" Then
+                isDominant = False
+                For i = 1 To 4
+                    If sel(i) <> "" And StrComp(mappedTaxon, sel(i), vbTextCompare) = 0 Then
+                        isDominant = True: Exit For
+                    End If
+                Next i
+                
+                If Not isDominant Then
+                    MsgBox "Error: Non-dominant species '" & mappedTaxon & "' found in column AE.", vbCritical: Exit Sub
+                End If
+            End If
+        Next r
+
+        '---------------------------------------------------------
+        ' 6) TOTAL CATCH CALCULATION (AO21)
+        '---------------------------------------------------------
+        AFsum = Application.WorksheetFunction.sum(.Range("AF10:AF100"))
+        Dim totalVolume As Double: totalVolume = NzDouble(.Range("L9").Value)
+        totalCatch = 0
+        
+        If NzDouble(R9) > 0 Then
+            totalCatch = totalVolume * NzDouble(R9)
+            If Not skipAF Then totalCatch = totalCatch + AFsum
+        Else
+            ' Weight contributors by individual species density
+            For i = 1 To 4
+                If sel(i) <> "" Then
+                    dominantDensity = 0
+                    For r = 3 To 100
+                        If StrComp(Trim(wsDen.Range("B" & r).Value), sel(i), vbTextCompare) = 0 Then
+                            dominantDensity = NzDouble(wsDen.Range("C" & r).Value): Exit For
+                        End If
+                    Next r
+                    
+                    If dominantDensity = 0 Then
+                        MsgBox "Error: density not found for " & sel(i), vbCritical: Exit Sub
+                    End If
+                    
+                    totalCatch = totalCatch + rawRatio(i) * dominantDensity * totalVolume * 1000
+                End If
+            Next i
+            
+            If Not skipAF Then totalCatch = totalCatch + AFsum
+        End If
+        
+        .Range("AO21").Value = Round(totalCatch, 2)
+
+        '---------------------------------------------------------
+        ' 7) BY-CATCH (XX) & MASS BALANCE VALIDATION
+        '---------------------------------------------------------
+        XX = 0
+        For r = 13 To lastRow
+            mappedTaxon = MapToStandardSpecies(Trim(.Range("X" & r).Value), wsRef)
+            isDominant = False
+            
+            For j = 1 To 4
+                If sel(j) <> "" And StrComp(mappedTaxon, sel(j), vbTextCompare) = 0 Then
+                    isDominant = True: Exit For
+                End If
+            Next j
+            
+            If Not isDominant Then XX = XX + NzDouble(.Range("Y" & r).Value)
+        Next r
+        
+        ' Ensure measured parts don't exceed the calculated whole
+        measuredSum = Application.WorksheetFunction.sum(.Range("AP10:AP13")) + XX
+        
+        If measuredSum > totalCatch + 0.01 Then
+            MsgBox "Error: Measured weights (" & measuredSum & " kg) exceed Total Catch (" & totalCatch & " kg). Check Volume or Density.", vbCritical: Exit Sub
+        End If
+
+        '---------------------------------------------------------
+        ' 8) NONSUB ALLOCATION (AQ10:AQ13)
+        '---------------------------------------------------------
+        Dim SumAP As Double: SumAP = Application.WorksheetFunction.sum(.Range("AP10:AP13"))
+        
+        If skipAF Then
+            NonSubPool = totalCatch - SumAP - XX
+        Else
+            NonSubPool = totalCatch - SumAP - XX - AFsum
+        End If
+        
+        If NonSubPool < 0 Then NonSubPool = 0
+        
+        For i = 1 To 4
+            If sel(i) <> "" Then
+                nonsubAlloc(i) = rawRatio(i) * NonSubPool
+                
+                ' Add AF specific weights back if not skipped
+                If Not skipAF Then
+                    For r = 10 To 100
+                        If StrComp(MapToStandardSpecies(Trim(.Range("AE" & r).Value), wsRef), sel(i), vbTextCompare) = 0 Then
+                            nonsubAlloc(i) = nonsubAlloc(i) + NzDouble(.Range("AF" & r).Value)
+                        End If
+                    Next r
+                End If
+                
+                .Range("AQ" & (9 + i)).Value = Round(nonsubAlloc(i), 2)
+            End If
+        Next i
+
+        '---------------------------------------------------------
+        ' 9) FINAL MASS BALANCE CHECK & CLEANUP
+        '---------------------------------------------------------
+        Dim checkTotal As Double
+        checkTotal = SumAP + XX + Application.WorksheetFunction.sum(.Range("AQ10:AQ13"))
+        
+        If Abs(checkTotal - totalCatch) > 0.01 Then
+            MsgBox "Warning: Mass balance mismatch: " & Round(checkTotal - totalCatch, 2), vbExclamation
+        End If
+        
+        Call HighlightNonDominantRows
+        .Protect
+        
+    End With
+
+    MsgBox "Calculation complete.", vbInformation
+
+End Sub
+
+'-------------------------
+' Helper: safe numeric conversion
+'-------------------------
+Function NzDouble(val As Variant) As Double
+    If IsError(val) Then NzDouble = 0
+    If IsNumeric(val) Then NzDouble = CDbl(val)
+    If Trim(CStr(val)) = "" Then NzDouble = 0
+End Function

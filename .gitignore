@@ -1,0 +1,7 @@
+worksheet/volumetric worksheet_test_hauls_OEX2022.xlsm
+data/*
+manuscript/*
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
